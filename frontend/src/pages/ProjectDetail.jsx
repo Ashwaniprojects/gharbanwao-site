@@ -16,7 +16,7 @@ import {
   Ruler,
 } from "lucide-react";
 import { fetchProjects } from "@/lib/api";
-import { fetchProjects as fetchCmsProjects } from "@/lib/cmsAdmin";
+import { fetchGallery, fetchProjects as fetchCmsProjects } from "@/lib/cmsAdmin";
 import { scrollToTop } from "@/lib/scroll";
 import { PHONES, WHATSAPP_URL } from "@/data/content";
 import { Image as CmsImage } from "@/components/site/shared";
@@ -99,6 +99,23 @@ function normalizeCms(p) {
   };
 }
 
+/** Gallery entries carry the same homes as GB-### codes, with real photos. */
+function normalizeGallery(g) {
+  const code =
+    (String(g.title || "").match(/^\s*(GB-\d+)/i) || [])[1] ||
+    (String(g.slug || "").match(/^(gb-\d+)/i) || [])[1] ||
+    "";
+  return normalizeCms({
+    ...g,
+    gb_id: code.toUpperCase(),
+    status: g.progress === "handed_over" ? "handed_over" : "ongoing",
+    size_sqft: g.area_sqft,
+    plot_dimensions: "",
+    summary: "",
+    owner: "",
+  });
+}
+
 export default function ProjectDetail() {
   const { gbId } = useParams();
   const [project, setProject] = useState(null);
@@ -108,34 +125,54 @@ export default function ProjectDetail() {
   useEffect(() => {
     scrollToTop();
     setLoading(true);
+    const wanted = String(gbId || "").toLowerCase();
     const cmsPromise = fetchCmsProjects()
       .then((cms) =>
-        cms.find((p) => p.slug.toLowerCase() === gbId.toLowerCase()) ||
-        cms.find((p) => p.gb_id && p.gb_id.toLowerCase() === gbId.toLowerCase()) ||
+        cms.find((p) => p.slug.toLowerCase() === wanted) ||
+        cms.find((p) => p.gb_id && p.gb_id.toLowerCase() === wanted) ||
         null,
       )
       .catch(() => null);
+    const galleryPromise = fetchGallery()
+      .then((items) => {
+        const match = items.find((g) => {
+          const code = (String(g.title || "").match(/^\s*(GB-\d+)/i) || [])[1];
+          return (code && code.toLowerCase() === wanted) || String(g.slug || "").toLowerCase() === wanted;
+        });
+        return match ? normalizeGallery(match) : null;
+      })
+      .catch(() => null);
 
-    cmsPromise.then((cmsMatch) => {
+    Promise.all([cmsPromise, galleryPromise]).then(([cmsMatch, galleryMatch]) => {
       fetchProjects({ limit: 500 })
         .then((all) => {
-          const byCode = all.find((p) => p.gb_id.toLowerCase() === gbId.toLowerCase()) || null;
-          const base = cmsMatch ? normalizeCms(cmsMatch) : byCode;
+          const byCode = all.find((p) => p.gb_id.toLowerCase() === wanted) || null;
+          const base = cmsMatch ? normalizeCms(cmsMatch) : galleryMatch || byCode;
           if (!base) {
             setProject(null);
             return;
           }
-          // Merge: CMS fields win, map seed fills the gaps it knows.
-          const merged = { ...(byCode || {}), ...base };
-          merged.size_sqft = base.size_sqft || byCode?.size_sqft || null;
-          merged.plot = base.plot || byCode?.plot || "";
-          merged.stage = base.from_cms ? merged.stage : base.stage;
+          let resolved = base;
+          if (cmsMatch && galleryMatch) {
+            resolved = {
+              ...base,
+              gb_id: base.gb_id || galleryMatch.gb_id,
+              photos: Array.isArray(base.photos) && base.photos.length ? base.photos : galleryMatch.photos,
+              cover_image_url: base.cover_image_url || galleryMatch.cover_image_url,
+            };
+          }
+          // Merge: CMS/gallery fields win, map seed fills the gaps it knows.
+          const merged = { ...(byCode || {}), ...resolved };
+          merged.size_sqft = resolved.size_sqft || byCode?.size_sqft || null;
+          merged.plot = resolved.plot || byCode?.plot || "";
+          merged.stage = resolved.from_cms ? merged.stage : base.stage;
+          if (galleryMatch && !cmsMatch && byCode?.stage) merged.stage = byCode.stage;
           setProject(merged);
           setSiblings(
             all.filter((p) => p.locality === merged.locality && p.gb_id !== merged.gb_id).slice(0, 3),
           );
         })
-        .catch(() => setProject(cmsMatch ? normalizeCms(cmsMatch) : null))
+        .catch(() => setProject(cmsMatch ? normalizeCms(cmsMatch) : galleryMatch))
         .finally(() => setLoading(false));
     });
   }, [gbId]);

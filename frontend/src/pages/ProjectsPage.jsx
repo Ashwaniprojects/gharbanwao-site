@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 import { ArrowRight, Building2, CheckCircle2, Hammer, ImagePlus, MapPin, Star } from "lucide-react";
@@ -10,17 +10,45 @@ import GallerySection from "@/components/site/GallerySection";
 import { Helmet } from "react-helmet-async";
 import { Link } from "react-router-dom";
 import { scrollToId } from "@/lib/scroll";
-import { fetchProjects } from "@/lib/cmsAdmin";
+import { fetchGallery, fetchProjects } from "@/lib/cmsAdmin";
 
 const SITE = "https://gharbanwao.com";
 const STAGES = ["Design", "Foundation", "Structure", "Brickwork", "Finishing", "Handover"];
+
+/** The GB-### code of a CMS project or gallery entry ("GB-234 | ..." title). */
+const gbCodeOf = (p) => {
+  if (p.gb_id) return String(p.gb_id).toUpperCase();
+  const fromTitle = String(p.title || "").match(/^\s*(GB-\d+)/i);
+  if (fromTitle) return fromTitle[1].toUpperCase();
+  const fromSlug = String(p.slug || "").match(/^(gb-\d+)/i);
+  return fromSlug ? fromSlug[1].toUpperCase() : "";
+};
+
+/**
+ * Gallery entries are the homes uploaded from the admin photo gallery; map them
+ * onto the same shape the project cards render (their `progress` is the
+ * ongoing/handed-over status, their GB code comes from the title).
+ */
+const galleryAsProject = (g) => {
+  const photos = Array.isArray(g.photos) ? g.photos : [];
+  const code = gbCodeOf(g);
+  return {
+    ...g,
+    gb_id: code,
+    status: g.progress === "handed_over" ? "handed_over" : "ongoing",
+    cover_image_url: g.cover_image_url || photos[0] || null,
+    photos,
+    featured: Boolean(g.featured),
+    href: code ? `/projects/${code}` : null,
+  };
+};
 
 const ProjectCard = ({ p, i }) => {
   const ongoing = p.status !== "handed_over";
   const stage = Math.min(Number(p.stage) || 1, STAGES.length);
   return (
     <Reveal key={p.slug} delay={(i % 3) * 0.05} data-testid={`cms-project-card-${p.slug}`}>
-      <Link to={`/projects/${p.slug}`} className="card-gb flex h-full flex-col overflow-hidden bg-paper group">
+      <Link to={p.href || `/projects/${p.slug}`} className="card-gb flex h-full flex-col overflow-hidden bg-paper group">
         {p.cover_image_url ? (
           <Image src={p.cover_image_url} alt={p.title} ratio="aspect-[16/10]" />
         ) : (
@@ -58,7 +86,7 @@ const ProjectCard = ({ p, i }) => {
                 <CheckCircle2 className="h-3.5 w-3.5 text-green-700" /> {p.package}
               </span>
             ) : null}
-            {ongoing ? (
+            {ongoing && (p.stage_name || p.stage) ? (
               <span className="inline-flex items-center gap-1.5">
                 <Hammer className="h-3.5 w-3.5 text-green-700" /> {p.stage_name || `Stage ${String(stage).padStart(2, "0")}`}
               </span>
@@ -80,11 +108,54 @@ export default function ProjectsPage() {
     const id = hash.slice(1);
     if (id) setTimeout(() => scrollToId(id), 400);
   }, [hash]);
-  const { data: projects = [], isLoading } = useQuery({
+  const { data: cmsProjects = [], isLoading: projectsLoading } = useQuery({
     queryKey: ["cms-projects-all"],
     queryFn: () => fetchProjects(),
     retry: false,
   });
+  // Same query as GallerySection, so the browser fetches the gallery once and
+  // both grids stay in sync.
+  const { data: gallery = [], isLoading: galleryLoading } = useQuery({
+    queryKey: ["cms-gallery"],
+    queryFn: () => fetchGallery(),
+    retry: false,
+  });
+  const isLoading = projectsLoading || galleryLoading;
+
+  // Admins curate the uploaded homes in the Gallery tab, so the project grid
+  // is built from those entries as well as the Projects collection. A home
+  // present in both is listed once, keyed by its GB code.
+  const allProjects = useMemo(() => {
+    const byCode = new Map();
+    for (const g of gallery) {
+      const entry = galleryAsProject(g);
+      byCode.set(entry.gb_id || entry.slug, entry);
+    }
+    for (const p of cmsProjects) {
+      const code = gbCodeOf(p);
+      const key = code || p.slug;
+      const gal = byCode.get(key);
+      if (gal) {
+        byCode.set(key, {
+          ...p,
+          ...gal,
+          // keep the CMS detail-page link and any fields the gallery lacks
+          href: `/projects/${p.slug}`,
+          summary: p.summary || gal.summary,
+          featured: Boolean(gal.featured || p.featured),
+        });
+      } else {
+        byCode.set(key, {
+          ...p,
+          gb_id: code,
+          featured: Boolean(p.featured),
+          href: `/projects/${p.slug}`,
+        });
+      }
+    }
+    return [...byCode.values()];
+  }, [gallery, cmsProjects]);
+
   const [filter, setFilter] = useState("all");
   const [sortLatest, setSortLatest] = useState(false);
   const [page, setPage] = useState(1);
@@ -93,21 +164,22 @@ export default function ProjectsPage() {
   const PAGE_SIZE = 12;
 
   // The active facet — "featured" is its own slice alongside the status views.
-  const byFilter = projects.filter((p) => {
+  const byFilter = allProjects.filter((p) => {
     if (filter === "featured") return p.featured;
     if (filter === "ongoing") return p.status !== "handed_over";
     if (filter === "handed_over") return p.status === "handed_over";
     return true;
   });
-  // "Sort: latest" reorders by completion_date, newest first; homes without a
-  // completion date sink to the bottom of the view.
+  // Featured homes lead the list (matching the photo gallery above); "Latest"
+  // instead reorders by completion_date, newest first, with homes without a
+  // completion date sinking to the bottom of the view.
   const filtered = sortLatest
     ? [...byFilter].sort((a, b) => {
         const da = a.completion_date ? Date.parse(a.completion_date) : 0;
         const db = b.completion_date ? Date.parse(b.completion_date) : 0;
         return db - da;
       })
-    : byFilter;
+    : [...byFilter].sort((a, b) => Number(!!b.featured) - Number(!!a.featured));
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -129,7 +201,7 @@ export default function ProjectsPage() {
     <div className="min-h-screen bg-paper text-ink" data-testid="projects-page">
       <Helmet>
         <title>Our Projects in Lucknow — Completed & Ongoing | Ghar Banwao</title>
-        <meta name="description" content={`${projects.length || 297}+ homes across Lucknow and Uttar Pradesh — browse completed and ongoing Ghar Banwao projects, from foundations to handover.`} />
+        <meta name="description" content={`${allProjects.length || 297}+ homes across Lucknow and Uttar Pradesh — browse completed and ongoing Ghar Banwao projects, from foundations to handover.`} />
         <link rel="canonical" href={`${SITE}/projects`} />
       </Helmet>
       <AnnouncementStrip />
@@ -167,7 +239,7 @@ export default function ProjectsPage() {
             ) : filtered.length === 0 ? (
               <p className="py-20 text-center text-[15px] text-ink/55" data-testid="projects-empty">
                 No projects in this view yet.
-                {projects.length > 0 ? " Try another filter." : " New projects appear here as soon as they are published from the admin."}
+                {allProjects.length > 0 ? " Try another filter." : " New projects appear here as soon as they are published from the admin."}
               </p>
             ) : (
               <>
