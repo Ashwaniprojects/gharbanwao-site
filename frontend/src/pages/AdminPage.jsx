@@ -1116,7 +1116,7 @@ const ProjectEditor = ({ original, onSaved, onCancel, featuredDisabled }) => {
         label="Featured"
         hint={
           featuredDisabled
-            ? "All 9 featured slots are filled. Unfeature another project first."
+            ? "All 12 featured slots are filled. Unfeature another project first."
             : "Show this home in the public “Featured” view."
         }
       >
@@ -1830,7 +1830,7 @@ const GalleryEditor = ({ original, onSaved, onCancel, featuredDisabled }) => {
         label="Featured"
         hint={
           featuredDisabled
-            ? "All 9 featured slots are filled. Unfeature another gallery entry first."
+            ? "All 12 featured slots are filled. Unfeature another gallery entry first."
             : "Lead this home in the public photo gallery."
         }
       >
@@ -2578,9 +2578,9 @@ export default function AdminPage() {
   };
 
   // How many featured slots are already taken (per section), so the editor can
-  // disable the "mark featured" checkbox once all 9 are filled. An item that
+  // disable the "mark featured" checkbox once all 12 are filled. An item that
   // is already featured can still be edited (it keeps its slot).
-  const FEATURED_CAP = 9;
+  const FEATURED_CAP = 12;
   const featuredProjects = projects.filter((p) => p.featured).length;
   const featuredGallery = gallery.filter((g) => g.featured).length;
 
